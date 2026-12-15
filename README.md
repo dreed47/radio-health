@@ -23,31 +23,80 @@ OmaDoctor saves every scan to `~/.local/state/omadoctor/last-scan.json`. If that
 
 - Omarchy with the OmaDoctor plugin at `~/.config/omarchy/plugins/davedes.omadoctor`
 - Piper at `~/.local/bin/piper` (for example, `uv tool install piper-tts`)
-- The voice model `en_US-hfc_male-medium.onnx` at `~/.local/share/rex-static/models/`
+- The Piper voice `en_US-hfc_male-medium` (both the `.onnx` and `.onnx.json` files) in `~/.local/share/piper/voices/`
 - `ffmpeg`, `jq`, `libpulse` (`paplay`), `libnotify` (`notify-send`), `util-linux` (`flock`)
 
 All tool paths are fixed in the script. Edit the variables at the top to change them.
 
 ## Install
 
-1. Link the script onto your `PATH`:
+To have an AI coding agent (Claude Code, Codex, opencode and similar) set it up for you, see [Set up with an AI agent](#set-up-with-an-ai-agent).
+
+1. Clone the repo:
+
+   ```sh
+   git clone https://github.com/dreed47/radio-health.git ~/code/radio-health
+   ```
+
+2. Install Piper if you don't have it:
+
+   ```sh
+   uv tool install piper-tts
+   ```
+
+3. Download the voice:
+
+   ```sh
+   mkdir -p ~/.local/share/piper/voices
+   cd ~/.local/share/piper/voices
+   base=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/hfc_male/medium
+   curl -fLO "$base/en_US-hfc_male-medium.onnx"
+   curl -fLO "$base/en_US-hfc_male-medium.onnx.json"
+   ```
+
+4. Link the script onto your `PATH`:
 
    ```sh
    ln -s ~/code/radio-health/radio-health ~/.local/bin/radio-health
    ```
 
-2. Add the key binding to `~/.config/hypr/bindings.lua`:
+5. Check that F2 is free (no output means free):
+
+   ```sh
+   hyprctl binds -j | jq -r '.[] | select(.key=="F2" and .modmask==0) | .description'
+   ```
+
+6. Add the key binding to `~/.config/hypr/bindings.lua`. If F2 is taken, pick another key:
 
    ```lua
    -- Radio health: press F2 to hear the OmaDoctor health summary in a radio voice.
-   o.bind("F2", "Radio health readout", "/home/david/.local/bin/radio-health")
+   o.bind("F2", "Radio health readout", os.getenv("HOME") .. "/.local/bin/radio-health")
    ```
 
-3. Reload Hyprland:
+7. Reload Hyprland, then press F2:
 
    ```sh
    hyprctl reload
    ```
+
+## Set up with an AI agent
+
+Paste this prompt into your coding agent:
+
+```text
+Set up radio-health on this Omarchy machine by following the agent
+instructions at https://github.com/dreed47/radio-health/blob/main/AGENTS.md.
+Ask me before changing any key binding, and stop to ask if a step fails.
+```
+
+The agent instructions are in [AGENTS.md](AGENTS.md).
+
+## Change the voice or wording
+
+- **Voice:** download another [Piper voice](https://huggingface.co/rhasspy/piper-voices) and change `VOICE` at the top of the script.
+- **Number of items read:** change `MAX_ITEMS`.
+- **How old a saved scan can be:** change `MAX_AGE` (seconds).
+- **Opening line and pronunciation:** edit the `TEXT=` line. Text inside `[[ ]]` is read as exact phonemes.
 
 ## Safety
 

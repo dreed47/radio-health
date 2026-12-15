@@ -9,7 +9,7 @@
 set -euo pipefail
 
 PIPER="$HOME/.local/bin/piper"
-VOICE="$HOME/.local/share/rex-static/models/en_US-hfc_male-medium.onnx"
+VOICE="${XDG_DATA_HOME:-$HOME/.local/share}/piper/voices/en_US-hfc_male-medium.onnx"
 DOCTOR="$HOME/.config/omarchy/plugins/davedes.omadoctor/backend/doctor.sh"
 FFMPEG=/usr/bin/ffmpeg
 PAPLAY=/usr/bin/paplay
