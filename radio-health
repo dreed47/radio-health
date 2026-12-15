@@ -21,11 +21,14 @@ SAVED="${OMADOCTOR_STATE_DIR:-$HOME/.local/state/omadoctor}/last-scan.json"
 MAX_AGE=300  # seconds: reuse a saved scan up to 5 minutes old
 
 # Only one readout at a time: a second F2 press while speaking does nothing.
-LOCK="${XDG_RUNTIME_DIR:-/tmp}/radio-health.lock"
+# Private run folder. Never fall back to shared /tmp, where another user
+# could create the lock file first and block the readout.
+RUNDIR="${XDG_RUNTIME_DIR:-$HOME/.cache}"
+LOCK="$RUNDIR/radio-health.lock"
 exec 9>"$LOCK"
 "$FLOCK" -n 9 || exit 0
 
-WORK=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/radio-health.XXXXXX")
+WORK=$(mktemp -d "$RUNDIR/radio-health.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 # If the voice can't play, show the message as a desktop notification instead.
@@ -41,6 +44,7 @@ BAND="highpass=f=500,lowpass=f=2400,aformat=channel_layouts=mono"
 # Short static burst right away, so you know the key press worked.
 "$FFMPEG" -loglevel error -f lavfi -t 0.25 -i "anoisesrc=c=white:a=0.35:r=22050" \
   -af "$BAND" "$WORK/ack.wav" && "$PAPLAY" "$WORK/ack.wav" &
+ACK_PID=$!
 
 # Use OmaDoctor's saved scan if it is under MAX_AGE seconds old (instant).
 # Otherwise run a fresh quick scan (about 5 seconds).
@@ -92,7 +96,7 @@ printf '%s\n' "$TEXT" | "$PIPER" -m "$VOICE" \
   --noise-scale 0.0 --noise-w-scale 0.0 --length-scale 1.0 \
   -f "$WORK/voice.wav" >/dev/null 2>&1 || fail "Piper could not make the voice."
 
-wait  # let the acknowledgement burst finish first
+wait "$ACK_PID" 2>/dev/null || true  # let the acknowledgement burst finish first
 
 "$FFMPEG" -loglevel error -i "$WORK/voice.wav" \
   -f lavfi -t 0.4 -i "anoisesrc=c=white:a=0.45:r=22050" \
