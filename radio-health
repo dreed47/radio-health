@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# radio-health: speak the OmaDoctor system-health summary in an
+# "over the radio" voice (air traffic control / dispatch style).
+#
+# Bound to F2 in ~/.config/hypr/bindings.lua.
+# Uses OmaDoctor's saved scan if under 5 minutes old, else runs a fresh
+# quick scan (read-only, about 5 seconds),
+# then speaks the overall status and only the items that need attention.
+set -euo pipefail
+
+PIPER="$HOME/.local/bin/piper"
+VOICE="$HOME/.local/share/rex-static/models/en_US-hfc_male-medium.onnx"
+DOCTOR="$HOME/.config/omarchy/plugins/davedes.omadoctor/backend/doctor.sh"
+FFMPEG=/usr/bin/ffmpeg
+PAPLAY=/usr/bin/paplay
+JQ=/usr/bin/jq
+FLOCK=/usr/bin/flock
+NOTIFY=/usr/bin/notify-send
+MAX_ITEMS=5
+SAVED="${OMADOCTOR_STATE_DIR:-$HOME/.local/state/omadoctor}/last-scan.json"
+MAX_AGE=300  # seconds: reuse a saved scan up to 5 minutes old
+
+# Only one readout at a time: a second F2 press while speaking does nothing.
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/radio-health.lock"
+exec 9>"$LOCK"
+"$FLOCK" -n 9 || exit 0
+
+WORK=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/radio-health.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+# If the voice can't play, show the message as a desktop notification instead.
+fail() {
+  "$NOTIFY" -u normal -a "Radio health" "Radio health: no voice" "$1${BODY:+
+
+$BODY}" 2>/dev/null || true
+  exit 1
+}
+
+BAND="highpass=f=500,lowpass=f=2400,aformat=channel_layouts=mono"
+
+# Short static burst right away, so you know the key press worked.
+"$FFMPEG" -loglevel error -f lavfi -t 0.25 -i "anoisesrc=c=white:a=0.35:r=22050" \
+  -af "$BAND" "$WORK/ack.wav" && "$PAPLAY" "$WORK/ack.wav" &
+
+# Use OmaDoctor's saved scan if it is under MAX_AGE seconds old (instant).
+# Otherwise run a fresh quick scan (about 5 seconds).
+# If the scan fails, say so on the radio instead of staying silent.
+use_saved_scan() {
+  [ -f "$SAVED" ] && [ ! -L "$SAVED" ] || return 1
+  "$JQ" -e --argjson now "$(date +%s)" --argjson max "$MAX_AGE" \
+    '(.checks | type == "array") and (.ts | type == "number")
+     and ($now - .ts >= 0) and ($now - .ts <= $max)' "$SAVED" >/dev/null 2>&1 || return 1
+  cp "$SAVED" "$WORK/scan.json"
+}
+
+if [ ! -r "$DOCTOR" ]; then
+  BODY="Doctor plugin not installed."
+elif ! use_saved_scan \
+   && { ! /usr/bin/sh "$DOCTOR" quick >"$WORK/scan.json" 2>/dev/null \
+        || ! "$JQ" -e '.checks' "$WORK/scan.json" >/dev/null 2>&1; }; then
+  BODY="Health scan failed. Check the doctor panel."
+else
+  # Problems first, then attention items. Title and value only.
+  mapfile -t ITEMS < <("$JQ" -r --argjson max "$MAX_ITEMS" '
+    [.checks[] | select(.status=="problem" or .status=="attention")]
+    | sort_by(if .status=="problem" then 0 else 1 end)
+    | .[:$max][] | "\(.title), \(.value)."' "$WORK/scan.json")
+  COUNT=$("$JQ" '[.checks[] | select(.status=="problem" or .status=="attention")] | length' "$WORK/scan.json")
+  PROBLEMS=$("$JQ" '[.checks[] | select(.status=="problem")] | length' "$WORK/scan.json")
+
+  if [ "$COUNT" -eq 0 ]; then
+    BODY="All systems nominal."
+  else
+    if [ "$PROBLEMS" -gt 0 ]; then LEVEL="Status problem."; else LEVEL="Status attention."; fi
+    if [ "$COUNT" -eq 1 ]; then NOUN="item"; else NOUN="items"; fi
+    BODY="$LEVEL $COUNT $NOUN. ${ITEMS[*]}"
+    if [ "$COUNT" -gt "$MAX_ITEMS" ]; then BODY="$BODY More in the doctor panel."; fi
+  fi
+fi
+
+# Scan text is untrusted: keep plain words, digits and simple punctuation only.
+# This also strips [[ ]] so scan text can never inject Piper phonemes.
+BODY=$(printf '%s' "$BODY" | tr -c 'A-Za-z0-9 .,:%/+-' ' ')
+BODY=${BODY//%/ percent}
+
+# "Omarchy" is said oh-MATCH-ee (silent R), so give Piper exact phonemes.
+TEXT="Control, this is [[ oʊmˈætʃi ]]. $BODY"
+
+[ -x "$PIPER" ] || fail "Piper voice engine not found at $PIPER."
+[ -r "$VOICE" ] || fail "Voice file not found at $VOICE."
+printf '%s\n' "$TEXT" | "$PIPER" -m "$VOICE" \
+  --noise-scale 0.0 --noise-w-scale 0.0 --length-scale 1.0 \
+  -f "$WORK/voice.wav" >/dev/null 2>&1 || fail "Piper could not make the voice."
+
+wait  # let the acknowledgement burst finish first
+
+"$FFMPEG" -loglevel error -i "$WORK/voice.wav" \
+  -f lavfi -t 0.4 -i "anoisesrc=c=white:a=0.45:r=22050" \
+  -f lavfi -t 0.12 -i "sine=f=1400:r=22050" \
+  -filter_complex "\
+[0]aresample=22050,highpass=f=700,lowpass=f=1700,lowpass=f=1900,\
+acompressor=threshold=0.03:ratio=20:attack=2:release=30,volume=5,\
+acrusher=bits=6:mix=0.6,asoftclip=type=hard,aformat=channel_layouts=mono[v];\
+anoisesrc=c=white:a=0.08:r=22050,highpass=f=500,lowpass=f=2400,tremolo=f=11:d=0.6[hiss];\
+anoisesrc=c=velvet:a=0.5:r=22050,highpass=f=1000,volume=0.2[crk];\
+[v][hiss][crk]amix=inputs=3:duration=first:normalize=0[vh];\
+[1]$BAND,asplit[k1][k2];\
+[2]volume=0.3,aformat=channel_layouts=mono[beep];\
+[k1][vh][beep][k2]concat=n=4:v=0:a=1[out]" \
+  -map "[out]" "$WORK/radio.wav" || fail "ffmpeg could not add the radio effect."
+
+"$PAPLAY" "$WORK/radio.wav" || fail "Could not play sound."
